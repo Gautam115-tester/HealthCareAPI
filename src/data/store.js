@@ -1,0 +1,462 @@
+// ============================================================
+//  In-Memory Data Store — mimics a real DB layer
+// ============================================================
+
+const { v4: uuidv4 } = require('uuid');
+
+// ── USERS (for auth) ─────────────────────────────────────────
+const users = [
+  {
+    id: 'usr_001',
+    name: 'Dr. Admin',
+    email: 'admin@healthapi.com',
+    // bcrypt hash of "Admin@1234"
+    password: '$2a$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi',
+    role: 'admin',
+    department: 'Administration',
+    createdAt: '2024-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'usr_002',
+    name: 'Dr. Sarah Mehta',
+    email: 'sarah.mehta@healthapi.com',
+    password: '$2a$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi',
+    role: 'doctor',
+    department: 'Cardiology',
+    createdAt: '2024-01-15T00:00:00.000Z',
+  },
+  {
+    id: 'usr_003',
+    name: 'Nurse Priya Nair',
+    email: 'priya.nair@healthapi.com',
+    password: '$2a$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi',
+    role: 'nurse',
+    department: 'General Ward',
+    createdAt: '2024-02-01T00:00:00.000Z',
+  },
+];
+
+// ── API KEYS  (for Basic Auth "username:apikey" style) ────────
+// These are the pre-issued API keys per user.
+// Basic Auth username = user email, password = apiKey below.
+const apiKeys = [
+  { key: 'hapi_live_admin_k3yABC123xyz',       userId: 'usr_001', role: 'admin',  description: 'Admin API Key'  },
+  { key: 'hapi_live_doctor_k3yDEF456uvw',      userId: 'usr_002', role: 'doctor', description: 'Doctor API Key' },
+  { key: 'hapi_live_nurse_k3yGHI789rst',       userId: 'usr_003', role: 'nurse',  description: 'Nurse API Key'  },
+];
+
+// ── OAUTH 2.0 STORES ─────────────────────────────────────────
+// Registered OAuth clients
+const oauthClients = [
+  {
+    clientId:     'healthapi_client_001',
+    clientSecret: 'healthapi_oauth_secret_XyZ_2025',
+    name:         'Postman Test Client',
+    redirectUris: ['https://oauth.pstmn.io/v1/callback', 'http://localhost:3000/api/oauth/callback'],
+    grantTypes:   ['authorization_code', 'client_credentials', 'refresh_token', 'password'],
+    scopes:       ['read:patients', 'write:patients', 'read:appointments', 'write:appointments', 'read:records', 'admin'],
+  },
+  {
+    clientId:     'healthapi_client_002',
+    clientSecret: 'healthapi_oauth_secret_QwE_2025',
+    name:         'Mobile App Client',
+    redirectUris: ['com.healthapi.app://callback'],
+    grantTypes:   ['authorization_code', 'refresh_token'],
+    scopes:       ['read:patients', 'read:appointments'],
+  },
+];
+
+// Live authorization codes (short-lived, 5 min)
+const authCodes = new Map();   // code → { userId, clientId, scope, expiresAt, redirectUri, codeChallenge }
+
+// Live OAuth access tokens
+const oauthAccessTokens  = new Map();  // token → { userId, clientId, scope, expiresAt, tokenType }
+
+// Live OAuth refresh tokens
+const oauthRefreshTokens = new Map();  // token → { userId, clientId, scope, issuedAt }
+
+// ── PATIENTS ─────────────────────────────────────────────────
+let patients = [
+  {
+    id: 'pat_001',
+    firstName: 'Rohan',
+    lastName: 'Sharma',
+    dateOfBirth: '1990-04-15',
+    age: 34,
+    gender: 'male',
+    bloodGroup: 'O+',
+    phone: '+91-9876543210',
+    email: 'rohan.sharma@email.com',
+    address: {
+      street: '12 MG Road',
+      city: 'Mumbai',
+      state: 'Maharashtra',
+      pincode: '400001',
+    },
+    emergencyContact: {
+      name: 'Anjali Sharma',
+      relation: 'Spouse',
+      phone: '+91-9876543211',
+    },
+    medicalHistory: ['Hypertension', 'Type 2 Diabetes'],
+    allergies: ['Penicillin'],
+    currentMedications: ['Metformin 500mg', 'Amlodipine 5mg'],
+    insuranceId: 'INS-MH-2024-001',
+    status: 'active',
+    admittedAt: null,
+    createdAt: '2024-01-10T09:00:00.000Z',
+    updatedAt: '2024-06-01T10:00:00.000Z',
+  },
+  {
+    id: 'pat_002',
+    firstName: 'Priya',
+    lastName: 'Patel',
+    dateOfBirth: '1985-07-22',
+    age: 39,
+    gender: 'female',
+    bloodGroup: 'A+',
+    phone: '+91-9123456789',
+    email: 'priya.patel@email.com',
+    address: {
+      street: '45 Park Street',
+      city: 'Pune',
+      state: 'Maharashtra',
+      pincode: '411001',
+    },
+    emergencyContact: {
+      name: 'Raj Patel',
+      relation: 'Husband',
+      phone: '+91-9123456790',
+    },
+    medicalHistory: ['Asthma'],
+    allergies: ['Aspirin', 'Sulfa drugs'],
+    currentMedications: ['Salbutamol inhaler'],
+    insuranceId: 'INS-MH-2024-002',
+    status: 'active',
+    admittedAt: '2025-01-20T08:00:00.000Z',
+    createdAt: '2024-03-05T11:00:00.000Z',
+    updatedAt: '2025-01-20T08:00:00.000Z',
+  },
+  {
+    id: 'pat_003',
+    firstName: 'Arjun',
+    lastName: 'Nair',
+    dateOfBirth: '1978-11-30',
+    age: 46,
+    gender: 'male',
+    bloodGroup: 'B-',
+    phone: '+91-9988776655',
+    email: 'arjun.nair@email.com',
+    address: {
+      street: '7 Lakeview Colony',
+      city: 'Nagpur',
+      state: 'Maharashtra',
+      pincode: '440001',
+    },
+    emergencyContact: {
+      name: 'Deepa Nair',
+      relation: 'Wife',
+      phone: '+91-9988776656',
+    },
+    medicalHistory: ['Chronic Kidney Disease Stage 2'],
+    allergies: [],
+    currentMedications: ['Losartan 50mg', 'Vitamin D3'],
+    insuranceId: 'INS-MH-2024-003',
+    status: 'inactive',
+    admittedAt: null,
+    createdAt: '2024-05-12T14:00:00.000Z',
+    updatedAt: '2024-12-01T09:00:00.000Z',
+  },
+  {
+    id: 'pat_004',
+    firstName: 'Sneha',
+    lastName: 'Kulkarni',
+    dateOfBirth: '2000-03-08',
+    age: 25,
+    gender: 'female',
+    bloodGroup: 'AB+',
+    phone: '+91-9765432109',
+    email: 'sneha.kulkarni@email.com',
+    address: {
+      street: '3 Rose Garden',
+      city: 'Nashik',
+      state: 'Maharashtra',
+      pincode: '422001',
+    },
+    emergencyContact: {
+      name: 'Suresh Kulkarni',
+      relation: 'Father',
+      phone: '+91-9765432100',
+    },
+    medicalHistory: [],
+    allergies: ['Latex'],
+    currentMedications: [],
+    insuranceId: 'INS-MH-2024-004',
+    status: 'active',
+    admittedAt: null,
+    createdAt: '2025-01-05T10:00:00.000Z',
+    updatedAt: '2025-01-05T10:00:00.000Z',
+  },
+  {
+    id: 'pat_005',
+    firstName: 'Vikram',
+    lastName: 'Desai',
+    dateOfBirth: '1965-09-14',
+    age: 59,
+    gender: 'male',
+    bloodGroup: 'O-',
+    phone: '+91-9654321098',
+    email: 'vikram.desai@email.com',
+    address: {
+      street: '22 Shivaji Nagar',
+      city: 'Aurangabad',
+      state: 'Maharashtra',
+      pincode: '431001',
+    },
+    emergencyContact: {
+      name: 'Meena Desai',
+      relation: 'Wife',
+      phone: '+91-9654321099',
+    },
+    medicalHistory: ['Coronary Artery Disease', 'Hypertension', 'Hyperlipidemia'],
+    allergies: ['Codeine'],
+    currentMedications: ['Atorvastatin 40mg', 'Aspirin 75mg', 'Bisoprolol 5mg'],
+    insuranceId: 'INS-MH-2024-005',
+    status: 'active',
+    admittedAt: '2025-01-18T07:30:00.000Z',
+    createdAt: '2023-11-20T08:00:00.000Z',
+    updatedAt: '2025-01-18T07:30:00.000Z',
+  },
+];
+
+// ── DOCTORS ──────────────────────────────────────────────────
+const doctors = [
+  {
+    id: 'doc_001',
+    name: 'Dr. Sarah Mehta',
+    specialization: 'Cardiology',
+    qualification: 'MBBS, MD (Cardiology)',
+    experience: 12,
+    phone: '+91-9000000001',
+    email: 'sarah.mehta@healthapi.com',
+    availableDays: ['Monday', 'Wednesday', 'Friday'],
+    consultationFee: 800,
+    status: 'active',
+  },
+  {
+    id: 'doc_002',
+    name: 'Dr. Rahul Gupta',
+    specialization: 'Neurology',
+    qualification: 'MBBS, DM (Neurology)',
+    experience: 8,
+    phone: '+91-9000000002',
+    email: 'rahul.gupta@healthapi.com',
+    availableDays: ['Tuesday', 'Thursday', 'Saturday'],
+    consultationFee: 1000,
+    status: 'active',
+  },
+  {
+    id: 'doc_003',
+    name: 'Dr. Anjali Rao',
+    specialization: 'General Medicine',
+    qualification: 'MBBS, MD (General Medicine)',
+    experience: 15,
+    phone: '+91-9000000003',
+    email: 'anjali.rao@healthapi.com',
+    availableDays: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'],
+    consultationFee: 500,
+    status: 'active',
+  },
+  {
+    id: 'doc_004',
+    name: 'Dr. Karan Malhotra',
+    specialization: 'Orthopedics',
+    qualification: 'MBBS, MS (Orthopedics)',
+    experience: 10,
+    phone: '+91-9000000004',
+    email: 'karan.malhotra@healthapi.com',
+    availableDays: ['Monday', 'Wednesday', 'Friday'],
+    consultationFee: 700,
+    status: 'on_leave',
+  },
+];
+
+// ── APPOINTMENTS ──────────────────────────────────────────────
+let appointments = [
+  {
+    id: 'apt_001',
+    patientId: 'pat_001',
+    patientName: 'Rohan Sharma',
+    doctorId: 'doc_001',
+    doctorName: 'Dr. Sarah Mehta',
+    specialization: 'Cardiology',
+    appointmentDate: '2025-02-05',
+    appointmentTime: '10:00',
+    duration: 30,
+    type: 'consultation',
+    status: 'confirmed',
+    symptoms: 'Chest pain and shortness of breath',
+    notes: 'Follow-up after ECG',
+    roomNo: 'OPD-12',
+    fees: 800,
+    paymentStatus: 'paid',
+    createdAt: '2025-01-25T09:00:00.000Z',
+    updatedAt: '2025-01-25T09:00:00.000Z',
+  },
+  {
+    id: 'apt_002',
+    patientId: 'pat_002',
+    patientName: 'Priya Patel',
+    doctorId: 'doc_003',
+    doctorName: 'Dr. Anjali Rao',
+    specialization: 'General Medicine',
+    appointmentDate: '2025-02-06',
+    appointmentTime: '14:30',
+    duration: 20,
+    type: 'follow-up',
+    status: 'scheduled',
+    symptoms: 'Recurring asthma attacks',
+    notes: '',
+    roomNo: 'OPD-05',
+    fees: 500,
+    paymentStatus: 'pending',
+    createdAt: '2025-01-26T11:00:00.000Z',
+    updatedAt: '2025-01-26T11:00:00.000Z',
+  },
+  {
+    id: 'apt_003',
+    patientId: 'pat_005',
+    patientName: 'Vikram Desai',
+    doctorId: 'doc_001',
+    doctorName: 'Dr. Sarah Mehta',
+    specialization: 'Cardiology',
+    appointmentDate: '2025-01-18',
+    appointmentTime: '09:00',
+    duration: 45,
+    type: 'emergency',
+    status: 'completed',
+    symptoms: 'Severe chest pain radiating to arm',
+    notes: 'Admitted for observation. ECG and troponin tests ordered.',
+    roomNo: 'ICU-02',
+    fees: 2500,
+    paymentStatus: 'paid',
+    createdAt: '2025-01-18T07:30:00.000Z',
+    updatedAt: '2025-01-18T10:00:00.000Z',
+  },
+  {
+    id: 'apt_004',
+    patientId: 'pat_004',
+    patientName: 'Sneha Kulkarni',
+    doctorId: 'doc_002',
+    doctorName: 'Dr. Rahul Gupta',
+    specialization: 'Neurology',
+    appointmentDate: '2025-02-11',
+    appointmentTime: '11:00',
+    duration: 30,
+    type: 'consultation',
+    status: 'scheduled',
+    symptoms: 'Frequent migraines and dizziness',
+    notes: '',
+    roomNo: 'OPD-08',
+    fees: 1000,
+    paymentStatus: 'pending',
+    createdAt: '2025-01-28T14:00:00.000Z',
+    updatedAt: '2025-01-28T14:00:00.000Z',
+  },
+  {
+    id: 'apt_005',
+    patientId: 'pat_003',
+    patientName: 'Arjun Nair',
+    doctorId: 'doc_003',
+    doctorName: 'Dr. Anjali Rao',
+    specialization: 'General Medicine',
+    appointmentDate: '2025-01-10',
+    appointmentTime: '15:00',
+    duration: 20,
+    type: 'follow-up',
+    status: 'cancelled',
+    symptoms: 'Routine check-up',
+    notes: 'Patient cancelled due to travel',
+    roomNo: 'OPD-05',
+    fees: 500,
+    paymentStatus: 'refunded',
+    createdAt: '2025-01-05T10:00:00.000Z',
+    updatedAt: '2025-01-09T18:00:00.000Z',
+  },
+];
+
+// ── MEDICAL RECORDS ───────────────────────────────────────────
+let medicalRecords = [
+  {
+    id: 'rec_001',
+    patientId: 'pat_001',
+    appointmentId: null,
+    doctorId: 'doc_001',
+    doctorName: 'Dr. Sarah Mehta',
+    recordType: 'lab_report',
+    title: 'Blood Sugar Test',
+    description: 'Fasting blood glucose: 126 mg/dL, HbA1c: 7.2%',
+    diagnosis: 'Type 2 Diabetes - Controlled',
+    prescription: ['Metformin 500mg twice daily', 'Low sugar diet advised'],
+    testResults: {
+      fastingGlucose: '126 mg/dL',
+      HbA1c: '7.2%',
+      totalCholesterol: '195 mg/dL',
+    },
+    followUpDate: '2025-04-01',
+    createdAt: '2024-12-15T10:00:00.000Z',
+    updatedAt: '2024-12-15T10:00:00.000Z',
+  },
+  {
+    id: 'rec_002',
+    patientId: 'pat_005',
+    appointmentId: 'apt_003',
+    doctorId: 'doc_001',
+    doctorName: 'Dr. Sarah Mehta',
+    recordType: 'discharge_summary',
+    title: 'Cardiac Emergency - Discharge Summary',
+    description: 'Patient admitted with acute chest pain. Troponin elevated.',
+    diagnosis: 'NSTEMI (Non-ST Elevation Myocardial Infarction)',
+    prescription: ['Aspirin 75mg daily', 'Clopidogrel 75mg daily', 'Atorvastatin 80mg'],
+    testResults: {
+      troponinI: '2.4 ng/mL (High)',
+      ECG: 'ST depression in V4-V6',
+      echocardiogram: 'EF 45%',
+    },
+    followUpDate: '2025-02-18',
+    createdAt: '2025-01-21T12:00:00.000Z',
+    updatedAt: '2025-01-21T12:00:00.000Z',
+  },
+];
+
+// ── WARDS / BEDS ──────────────────────────────────────────────
+const wards = [
+  { id: 'ward_001', name: 'General Ward A', totalBeds: 20, availableBeds: 14, floor: 1 },
+  { id: 'ward_002', name: 'ICU',            totalBeds: 10, availableBeds: 3,  floor: 2 },
+  { id: 'ward_003', name: 'Cardiology Ward',totalBeds: 15, availableBeds: 8,  floor: 3 },
+  { id: 'ward_004', name: 'Pediatric Ward', totalBeds: 12, availableBeds: 10, floor: 4 },
+];
+
+// ── Bearer / JWT refresh token store ─────────────────────────
+const refreshTokens = new Set();
+
+module.exports = {
+  users,
+  get patients() { return patients; },
+  set patients(v) { patients = v; },
+  get appointments() { return appointments; },
+  set appointments(v) { appointments = v; },
+  get medicalRecords() { return medicalRecords; },
+  set medicalRecords(v) { medicalRecords = v; },
+  doctors,
+  wards,
+  refreshTokens,
+  // Basic Auth / API Key store
+  apiKeys,
+  // OAuth 2.0 stores
+  oauthClients,
+  authCodes,
+  oauthAccessTokens,
+  oauthRefreshTokens,
+  uuidv4,
+};
